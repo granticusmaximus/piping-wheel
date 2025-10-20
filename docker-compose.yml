@@ -1,0 +1,10 @@
+services:
+  wheel:
+    image: nginx:alpine
+    container_name: piping-wheel
+    ports:
+      - "3011:80"
+    volumes:
+      - ./dist:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    restart: unless-stopped
