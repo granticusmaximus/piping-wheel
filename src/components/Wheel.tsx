@@ -40,6 +40,8 @@ function shortestAngleDelta(aDeg: number, bDeg: number): number {
   return d;
 }
 
+const SPIN_STOP_DELAY_MS = 350; // how long to wait after the last movement to consider "stopped"
+
 
 const useFrames = (side: Side) => {
   // Preload both sides statically so Vite can analyze the globs at build time.
@@ -102,10 +104,34 @@ export default function Wheel() {
     setSelectedSize((prev) => (prev && meta[prev] ? prev : firstAvailable));
   }, [side, frameIndex]);
 
+  // Show overlay whenever selection (side/frame/size) resolves to a valid value
+  React.useEffect(() => {
+    const meta = FRAME_METADATA[side]?.[frameIndex] || {};
+    const size =
+      (selectedSize && meta[selectedSize] ? selectedSize : null) ??
+      (REFERENCE_SIZES.find((s) => !!meta[s] && String(meta[s]).trim().length > 0) ?? null);
+    const value = size && meta[size] ? String(meta[size]) : null;
+
+    if (value) {
+      setInfoPayload({
+        title: `${side === "150" ? "150 LB" : "300 LB"} — Position ${frameIndex + 1}`,
+        size,
+        value,
+      });
+      setShowInfo(true);
+    } else {
+      setShowInfo(false);
+    }
+  }, [selectedSize, side, frameIndex]);
+
   // Gesture handling
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const lastAngleRef = React.useRef(angle);
   const prevPointerAngleRef = React.useRef<number | null>(null);
+
+  const [showInfo, setShowInfo] = React.useState(false);
+  const [infoPayload, setInfoPayload] = React.useState<{ title: string; size?: ReferenceSize | null; value?: string | null } | null>(null);
+  const spinTimerRef = React.useRef<number | null>(null);
 
   const getAngleFromCenter = (clientX: number, clientY: number) => {
     const el = containerRef.current;
@@ -126,6 +152,7 @@ export default function Wheel() {
         lastAngleRef.current = angle;
         prevPointerAngleRef.current = getAngleFromCenter(x, y);
         (event.target as HTMLElement).setPointerCapture?.((event as PointerEvent).pointerId);
+        setShowInfo(false);
       },
       onDrag: ({ buttons, xy: [x, y] }) => {
         if (buttons === 0) return;
@@ -159,10 +186,37 @@ export default function Wheel() {
           setAngle((a) => a + signed);
           prevPointerAngleRef.current = currentPointerAngle;
         }
+
+        if (spinTimerRef.current) {
+          window.clearTimeout(spinTimerRef.current);
+          spinTimerRef.current = null;
+        }
       },
       onDragEnd: () => {
         lastAngleRef.current = angle; // freeze the current base angle
         prevPointerAngleRef.current = null;
+
+        // Debounce: after user stops dragging, show the info card for this frame
+        if (spinTimerRef.current) {
+          window.clearTimeout(spinTimerRef.current);
+          spinTimerRef.current = null;
+        }
+        spinTimerRef.current = window.setTimeout(() => {
+          const meta = FRAME_METADATA[side]?.[frameIndex] || {};
+          const size = selectedSize && meta[selectedSize] ? selectedSize : (REFERENCE_SIZES.find((s) => !!meta[s] && String(meta[s]).trim().length > 0) ?? null);
+          const value = (size && meta[size]) ? String(meta[size]) : null;
+
+          if (value) {
+            setInfoPayload({
+              title: `${side === "150" ? "150 LB" : "300 LB"} — Position ${frameIndex + 1}`,
+              size,
+              value,
+            });
+            setShowInfo(true);
+          } else {
+            setShowInfo(false);
+          }
+        }, SPIN_STOP_DELAY_MS);
       },
     },
     { target: containerRef, eventOptions: { passive: false } }
@@ -264,6 +318,52 @@ export default function Wheel() {
           />
         )}
       </div>
+
+      {/* Info overlay shown when spin stops */}
+      {showInfo && (
+        <div
+          style={{
+            position: "fixed",
+            left: "50%",
+            bottom: "24px",
+            transform: "translateX(-50%)",
+            zIndex: 50,
+            maxWidth: "min(96vw, 720px)",
+            width: "auto",
+            background: "#111",
+            border: "1px solid #2a2a2a",
+            borderRadius: 10,
+            boxShadow: "0 8px 28px rgba(0,0,0,0.4)",
+            padding: "12px 14px",
+            color: "#eaeaea",
+            textAlign: "left",
+          }}
+          onClick={() => setShowInfo(false)}
+          title="Tap to dismiss"
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <div style={{ fontWeight: 700, fontSize: 14 }}>
+              {infoPayload?.title ?? "Selection"}
+            </div>
+            <button
+              onClick={(e) => { e.stopPropagation(); setShowInfo(false); }}
+              style={{ background: "transparent", border: "1px solid #444", color: "#eaeaea", borderRadius: 6, padding: "2px 8px", cursor: "pointer" }}
+            >
+              Close
+            </button>
+          </div>
+          {infoPayload && infoPayload.value && (
+            <div style={{ marginTop: 10 }}>
+              <div style={{ fontSize: 13, opacity: 0.85, marginBottom: 4 }}>
+                Size: <strong>{infoPayload.size}"</strong>
+              </div>
+              <div style={{ fontSize: 24, fontWeight: 800, letterSpacing: 0.3 }}>
+                {infoPayload.value}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       <small style={{ opacity: 0.75 }}>
         Drag around the circle to spin. Infinite spin supported.
