@@ -9,7 +9,28 @@ type Side = "150" | "300";
 const ROTATION_GAIN = 0.65;       // lower = less sensitive (0.5..1.0 is typical)
 const MIN_ANGULAR_STEP = 0.6;     // ignore jitter smaller than this many degrees
 const EDGE_BIAS_MIN = 0.35;       // minimum bias when dragging near center
+
 const EDGE_BIAS_MAX = 1.15;       // maximum bias when dragging at rim
+
+/** Reference sizes to render (display only those present for the selected frame) */
+const REFERENCE_SIZES = [
+  "1/2", "3/4", "1", "1-1/4", "1-1/2", "2", "2-1/2", "3", "3-1/2", "4",
+  "5", "6", "8", "10", "12", "14", "16", "18", "20", "22", "24", "26", "28", "30"
+] as const;
+type ReferenceSize = typeof REFERENCE_SIZES[number];
+
+/** React state type helper for selected reference size */
+
+/**
+ * Optional per-frame metadata.
+ * Populate with entries like:
+ *   FRAME_METADATA["150"][0] = { "1/2": "Sch 40", "1": "Sch 80", ... };
+ *   where the index is 0..35 (frameIndex), and keys are sizes from REFERENCE_SIZES.
+ */
+const FRAME_METADATA: Record<Side, Record<number, Partial<Record<ReferenceSize, string>>>> = {
+  "150": {},
+  "300": {},
+};
 
 /** Compute the shortest signed angular delta from a -> b, in degrees (-180..+180) */
 function shortestAngleDelta(aDeg: number, bDeg: number): number {
@@ -19,9 +40,6 @@ function shortestAngleDelta(aDeg: number, bDeg: number): number {
   return d;
 }
 
-function clamp(n: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, n));
-}
 
 const useFrames = (side: Side) => {
   // Preload both sides statically so Vite can analyze the globs at build time.
@@ -60,12 +78,14 @@ export default function Wheel() {
   const [side, setSide] = React.useState<Side>("150");
   const frames = useFrames(side);
 
+  // Selected reference size (e.g., "1/2", "2", "6", "30")
+  const [selectedSize, setSelectedSize] = React.useState<ReferenceSize | null>(null);
+
+
   const [invertSpin, setInvertSpin] = React.useState(true); // flip drag direction if images feel reversed
 
   // Interaction state
   const [angle, setAngle] = React.useState(0);       // degrees, unbounded
-  const [scale, setScale] = React.useState(1);       // zoom
-  const [offset, setOffset] = React.useState({ x: 0, y: 0 }); // panning while zoomed
 
   // Compute current frame index (10° per frame, 36 frames)
   const frameIndex = React.useMemo(() => {
@@ -75,11 +95,17 @@ export default function Wheel() {
     return idx;
   }, [angle, frames.length]);
 
+  // When side or frame changes, auto-pick the first size that has data (if any)
+  React.useEffect(() => {
+    const meta = FRAME_METADATA[side]?.[frameIndex] || {};
+    const firstAvailable = REFERENCE_SIZES.find((s) => !!meta[s] && String(meta[s]).trim().length > 0) || null;
+    setSelectedSize((prev) => (prev && meta[prev] ? prev : firstAvailable));
+  }, [side, frameIndex]);
+
   // Gesture handling
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const lastAngleRef = React.useRef(angle);
   const prevPointerAngleRef = React.useRef<number | null>(null);
-  const pinchStartScaleRef = React.useRef<number>(1);
 
   const getAngleFromCenter = (clientX: number, clientY: number) => {
     const el = containerRef.current;
@@ -101,7 +127,7 @@ export default function Wheel() {
         prevPointerAngleRef.current = getAngleFromCenter(x, y);
         (event.target as HTMLElement).setPointerCapture?.((event as PointerEvent).pointerId);
       },
-      onDrag: ({ buttons, movement: [mx, my], xy: [x, y] }) => {
+      onDrag: ({ buttons, xy: [x, y] }) => {
         if (buttons === 0) return;
         const currentPointerAngle = getAngleFromCenter(x, y);
         const prevPointerAngle = prevPointerAngleRef.current ?? currentPointerAngle;
@@ -133,45 +159,10 @@ export default function Wheel() {
           setAngle((a) => a + signed);
           prevPointerAngleRef.current = currentPointerAngle;
         }
-        // While zoomed, allow slight pan (two-finger drag handled in onPinch; one-finger drag rotates)
-        if (scale > 1) {
-          setOffset((o) => ({ x: o.x + mx * 0.2, y: o.y + my * 0.2 }));
-        }
       },
       onDragEnd: () => {
         lastAngleRef.current = angle; // freeze the current base angle
         prevPointerAngleRef.current = null;
-      },
-      onPinchStart: () => {
-        // Snapshot starting scale to make pinch behavior stable on mobile
-        pinchStartScaleRef.current = scale;
-      },
-      onPinch: ({ da: [distanceFactor], origin: [ox, oy], event }) => {
-        // On mobile Safari/Chrome, prevent page zoom/scroll during pinch
-        event?.preventDefault?.();
-
-        // Use starting scale * distanceFactor for smooth scaling
-        const nextScale = clamp(pinchStartScaleRef.current * (distanceFactor > 0 ? distanceFactor : 1), 1, 4);
-        setScale(nextScale);
-
-        // Pan slightly toward pinch origin for a more natural feel
-        setOffset((o) => ({
-          x: o.x + (ox - window.innerWidth / 2) * 0.003,
-          y: o.y + (oy - window.innerHeight / 2) * 0.003,
-        }));
-      },
-      onWheel: ({ event, delta: [, dy] }) => {
-        // Wheel to zoom (desktop)
-        event.preventDefault();
-        setScale((s) => {
-          const next = s * (dy > 0 ? 0.95 : 1.05);
-          return Math.min(4, Math.max(1, next));
-        });
-      },
-      onDoubleClick: () => {
-        // Double-tap/click to toggle zoom
-        setScale((s) => (s === 1 ? 2 : 1));
-        if (scale === 1) setOffset({ x: 0, y: 0 });
       },
     },
     { target: containerRef, eventOptions: { passive: false } }
@@ -199,11 +190,6 @@ export default function Wheel() {
     }
   };
 
-  const resetView = () => {
-    setScale(1);
-    setOffset({ x: 0, y: 0 });
-  };
-
   return (
     <div className="flex flex-col justify-center items-center gap-6 px-4 py-12 w-full h-screen box-border text-center">
       {/* Controls */}
@@ -218,11 +204,28 @@ export default function Wheel() {
           <button onClick={() => setInvertSpin((v) => !v)}>
             {invertSpin ? "Spin: Reversed" : "Spin: Normal"}
           </button>
-          <button onClick={() => setScale((s) => Math.min(4, s * 1.1))}>Zoom In</button>
-          <button onClick={() => setScale((s) => Math.max(1, s / 1.1))}>Zoom Out</button>
-          <button onClick={resetView}>Reset View</button>
           <button onClick={() => lockOrientation("portrait")}>Lock Portrait</button>
           <button onClick={() => lockOrientation("landscape")}>Lock Landscape</button>
+
+          {/* Size selector */}
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 8 }}>
+            <span style={{ opacity: 0.85, fontSize: 13 }}>Size</span>
+            <select
+              value={selectedSize ?? ""}
+              onChange={(e) => setSelectedSize((e.target.value || null) as ReferenceSize | null)}
+              style={{ padding: "4px 6px", background: "#0e0e0e", color: "#eaeaea", border: "1px solid #2a2a2a", borderRadius: 6 }}
+            >
+              <option value="">(auto)</option>
+              {REFERENCE_SIZES.map((s) => {
+                const has = !!(FRAME_METADATA[side]?.[frameIndex]?.[s]);
+                return (
+                  <option key={s} value={s} disabled={!has}>
+                    {s}&quot; {has ? "" : "(—)"}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
         </div>
       </nav>
 
@@ -251,7 +254,7 @@ export default function Wheel() {
               position: "absolute",
               top: "50%",
               left: "50%",
-              transform: `translate(-50%, -50%) translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+              transform: 'translate(-50%, -50%)',
               width: "100%",
               height: "100%",
               objectFit: "contain",
@@ -262,30 +265,8 @@ export default function Wheel() {
         )}
       </div>
 
-      {/* Selection / status panel */}
-      <div
-        style={{
-          marginTop: "12px",
-          padding: "10px 14px",
-          borderRadius: "8px",
-          border: "1px solid #ddd",
-          background: "#1a1a1a",
-          color: "#eaeaea",
-          width: "min(92vw, 600px)",
-          boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
-        }}
-      >
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>Wheel Status</div>
-        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 16, fontSize: 14 }}>
-          <span>Side: {side === "150" ? "150 LB" : "300 LB"}</span>
-          <span>Position: {frameIndex + 1}/36</span>
-          <span>Angle: {Math.round((((angle % 360) + 360) % 360))}°</span>
-          <span>Zoom: {scale.toFixed(2)}×</span>
-        </div>
-      </div>
-
       <small style={{ opacity: 0.75 }}>
-        Drag around the circle to spin. Pinch/scroll to zoom. Double-tap toggles zoom. Infinite spin supported.
+        Drag around the circle to spin. Infinite spin supported.
       </small>
     </div>
   );
